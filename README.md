@@ -51,11 +51,10 @@ dotnet build -c Release
 O executável fica em `bin\Release\net48\CrosshairFree.exe`.
 
 ## Publicar uma versão
-O GitHub Actions compila a cada push. Para publicar uma Release com o `.exe` e o `.zip`, crie uma tag:
-```
-git tag v0.3.0
-git push origin v0.3.0
-```
+O GitHub Actions compila a cada push. Para publicar uma Release com o `.exe` e o `.zip`:
+
+- **Pelo site:** aba **Actions** → **Build** → **Run workflow** → digite a versão (ex.: `0.3.0`) → **Run workflow**.
+- **Pelo terminal:** `git tag v0.3.0` e depois `git push origin v0.3.0`.
 
 ## Arquivos (`src/`)
 - `Renderer.cs`: desenha a mira pixel a pixel.
