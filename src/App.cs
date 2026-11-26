@@ -17,7 +17,17 @@ namespace CrosshairFree
         private readonly NotifyIcon tray;
         private readonly HotkeyWindow hotkeys;
         private readonly Timer inputTimer, topTimer, saveTimer;
-        private readonly ToolStripMenuItem toggleItem;
+        private readonly ToolStripMenuItem toggleItem, editorItem, nextItem;
+        private readonly Timer focusTimer;
+        private bool hiddenByFocus;
+        private string activeProfileExe;
+        private IntPtr lastFgHwnd;
+        private string lastFgExe = "";
+        private uint lastFgPid;
+        private readonly int ownPid = System.Diagnostics.Process.GetCurrentProcess().Id;
+
+        public string UpdateTag, UpdateUrl;
+        public static readonly string Version = typeof(App).Assembly.GetName().Version.ToString(3);
 
         private RenderResult last;
         private double bloomCur;
@@ -40,23 +50,21 @@ namespace CrosshairFree
             try { icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath); } catch { icon = SystemIcons.Application; }
 
             var menu = new ContextMenuStrip();
-            menu.Items.Add("Abrir editor  (Ctrl+Shift+F3)", null, (s, e) => ShowEditor());
-            toggleItem = new ToolStripMenuItem("Ocultar mira  (Ctrl+Shift+F1)", null, (s, e) => ToggleVisible());
+            editorItem = new ToolStripMenuItem("Abrir editor", null, (s, e) => ShowEditor());
+            toggleItem = new ToolStripMenuItem("Ocultar mira", null, (s, e) => ToggleVisible());
+            nextItem = new ToolStripMenuItem("Próxima mira", null, (s, e) => CyclePreset(1));
+            menu.Items.Add(editorItem);
             menu.Items.Add(toggleItem);
-            menu.Items.Add("Proxima mira  (Ctrl+Shift+F2)", null, (s, e) => CyclePreset(1));
+            menu.Items.Add(nextItem);
             menu.Items.Add(new ToolStripSeparator());
             menu.Items.Add("Sair", null, (s, e) => Exit());
 
             tray = new NotifyIcon { Icon = icon, Text = "Crosshair Free", ContextMenuStrip = menu, Visible = true };
             tray.MouseDoubleClick += (s, e) => { if (e.Button == MouseButtons.Left) ShowEditor(); };
+            tray.BalloonTipClicked += (s, e) => { if (UpdateUrl != null && pendingUpdateBalloon) OpenUpdatePage(); };
 
             hotkeys = new HotkeyWindow();
-            uint mods = Native.MOD_CONTROL | Native.MOD_SHIFT;
-            bool ok = hotkeys.Register(HK_TOGGLE, mods, Keys.F1);
-            ok &= hotkeys.Register(HK_NEXT, mods, Keys.F2);
-            ok &= hotkeys.Register(HK_EDITOR, mods, Keys.F3);
-            ok &= hotkeys.Register(HK_PREV, mods, Keys.F4);
-            if (!ok) HotkeyProblem = "Algum atalho (Ctrl+Shift+F1..F4) ja esta em uso por outro programa.";
+            ApplyHotkeys();
             hotkeys.Pressed += id =>
             {
                 if (id == HK_TOGGLE) ToggleVisible();
@@ -75,6 +83,12 @@ namespace CrosshairFree
 
             saveTimer = new Timer { Interval = 700 };
             saveTimer.Tick += (s, e) => { saveTimer.Stop(); S.Save(); };
+
+            focusTimer = new Timer { Interval = 300 };
+            focusTimer.Tick += (s, e) => FocusTick();
+            focusTimer.Start();
+
+            if (S.CheckUpdates) CheckForUpdates(false);
 
             SystemEvents.DisplaySettingsChanged += OnDisplayChanged;
 
@@ -105,9 +119,14 @@ namespace CrosshairFree
             var b = GetScreen().Bounds;
             int cx = b.Left + b.Width / 2 + S.OffsetX;
             int cy = b.Top + b.Height / 2 + S.OffsetY;
-            byte alpha = hiddenByAds ? (byte)0 : (byte)Renderer.Clamp(S.Current.Opacity * 255 / 100, 0, 255);
-            overlay.SetContent(last.Pixels, last.Size, cx - last.Center, cy - last.Center, alpha);
+            overlay.SetContent(last.Pixels, last.Size, cx - last.Center, cy - last.Center, CurrentAlpha());
             overlay.BringToTop();
+        }
+
+        private byte CurrentAlpha()
+        {
+            if (hiddenByAds || hiddenByFocus) return 0;
+            return (byte)Renderer.Clamp(S.Current.Opacity * 255 / 100, 0, 255);
         }
 
         public Screen GetScreen()
@@ -212,7 +231,7 @@ namespace CrosshairFree
             if (ads != hiddenByAds)
             {
                 hiddenByAds = ads;
-                overlay.SetAlpha(ads ? (byte)0 : (byte)Renderer.Clamp(S.Current.Opacity * 255 / 100, 0, 255));
+                overlay.SetAlpha(CurrentAlpha());
             }
 
             double target = (S.Bloom && left) ? S.BloomAmount : 0;
@@ -244,7 +263,154 @@ namespace CrosshairFree
 
         private void UpdateToggleText()
         {
-            toggleItem.Text = (S.Visible ? "Ocultar mira" : "Mostrar mira") + "  (Ctrl+Shift+F1)";
+            toggleItem.Text = S.Visible ? "Ocultar mira" : "Mostrar mira";
+            toggleItem.ShortcutKeyDisplayString = S.HotkeyToggle.ToString();
+            editorItem.ShortcutKeyDisplayString = S.HotkeyEditor.ToString();
+            nextItem.ShortcutKeyDisplayString = S.HotkeyNext.ToString();
+        }
+
+        // ---------------- Atalhos ----------------
+
+        /// <summary>(Re)registra os atalhos globais. Retorna os que falharam (ja em uso).</summary>
+        public System.Collections.Generic.List<string> ApplyHotkeys()
+        {
+            var failed = new System.Collections.Generic.List<string>();
+            hotkeys.UnregisterAll();
+            Reg(HK_TOGGLE, S.HotkeyToggle, "Mostrar/ocultar", failed);
+            Reg(HK_NEXT, S.HotkeyNext, "Próxima mira", failed);
+            Reg(HK_PREV, S.HotkeyPrev, "Mira anterior", failed);
+            Reg(HK_EDITOR, S.HotkeyEditor, "Abrir editor", failed);
+            HotkeyProblem = failed.Count == 0 ? null
+                : "Atalho já usado por outro programa: " + string.Join(", ", failed);
+            if (toggleItem != null) UpdateToggleText();
+            return failed;
+        }
+
+        private void Reg(int id, HotkeySpec h, string name, System.Collections.Generic.List<string> failed)
+        {
+            if (h == null || h.IsEmpty) return;
+            uint mods = 0;
+            if ((h.Mods & HotkeySpec.Alt) != 0) mods |= Native.MOD_ALT;
+            if ((h.Mods & HotkeySpec.Ctrl) != 0) mods |= Native.MOD_CONTROL;
+            if ((h.Mods & HotkeySpec.Shift) != 0) mods |= Native.MOD_SHIFT;
+            if (!hotkeys.Register(id, mods, (Keys)h.Key)) failed.Add(name + " (" + h + ")");
+        }
+
+        public void SuspendHotkeys() { hotkeys.UnregisterAll(); }
+
+        public void ScheduleSave() { saveTimer.Stop(); saveTimer.Start(); }
+
+        // ---------------- Jogo em foco / perfis ----------------
+
+        private void FocusTick()
+        {
+#if UITEST
+            return;
+#endif
+            bool needs = S.OnlyInGame || S.Profiles.Count > 0;
+            if (!needs)
+            {
+                if (hiddenByFocus) { hiddenByFocus = false; overlay.SetAlpha(CurrentAlpha()); }
+                activeProfileExe = null;
+                return;
+            }
+
+            IntPtr fg = Native.GetForegroundWindow();
+            uint pid = 0;
+            if (fg != IntPtr.Zero) Native.GetWindowThreadProcessId(fg, out pid);
+            if (fg != lastFgHwnd || pid != lastFgPid)
+            {
+                lastFgHwnd = fg; lastFgPid = pid; lastFgExe = "";
+                try { if (pid != 0) lastFgExe = System.Diagnostics.Process.GetProcessById((int)pid).ProcessName.ToLowerInvariant(); }
+                catch { }
+            }
+            bool own = pid == (uint)ownPid;
+            if (own)
+            {
+                // editor do proprio app em foco: mostra a mira para ver as mudancas
+                if (hiddenByFocus) { hiddenByFocus = false; overlay.SetAlpha(CurrentAlpha()); }
+                return;
+            }
+
+            var prof = S.Profiles.Find(p => p.Exe == lastFgExe);
+            if (prof != null)
+            {
+                if (activeProfileExe != prof.Exe)
+                {
+                    activeProfileExe = prof.Exe;
+                    int idx = S.FindPreset(prof.Preset);
+                    if (idx >= 0 && (idx != S.PresetIndex || S.Current.Name != S.Presets[idx].Name))
+                    {
+                        LoadPreset(idx);
+                        editor?.RefreshAll();
+                    }
+                }
+            }
+            else activeProfileExe = null;
+
+            bool isGame = prof != null || IsFullscreen(fg);
+            bool hide = S.OnlyInGame && !isGame;
+            if (hide != hiddenByFocus)
+            {
+                hiddenByFocus = hide;
+                overlay.SetAlpha(CurrentAlpha());
+            }
+        }
+
+        private static bool IsFullscreen(IntPtr h)
+        {
+            if (h == IntPtr.Zero) return false;
+            string cls = Native.ClassOf(h);
+            if (cls == "Progman" || cls == "WorkerW" || cls == "Shell_TrayWnd" || cls == "Shell_SecondaryTrayWnd") return false;
+            Native.RECT r;
+            if (!Native.GetWindowRect(h, out r)) return false;
+            var b = Screen.FromHandle(h).Bounds;
+            return r.Left <= b.Left && r.Top <= b.Top && r.Right >= b.Right && r.Bottom >= b.Bottom;
+        }
+
+        /// <summary>Janelas abertas agora (para escolher um jogo).</summary>
+        public static System.Collections.Generic.List<string[]> OpenWindows()
+        {
+            var list = new System.Collections.Generic.List<string[]>();
+            var self = System.Diagnostics.Process.GetCurrentProcess().Id;
+            foreach (var p in System.Diagnostics.Process.GetProcesses())
+            {
+                try
+                {
+                    if (p.Id == self || p.MainWindowHandle == IntPtr.Zero || string.IsNullOrWhiteSpace(p.MainWindowTitle)) continue;
+                    list.Add(new[] { p.ProcessName.ToLowerInvariant(), p.MainWindowTitle });
+                }
+                catch { }
+                finally { p.Dispose(); }
+            }
+            list.Sort((a, b) => string.Compare(a[0], b[0], StringComparison.OrdinalIgnoreCase));
+            return list;
+        }
+
+        // ---------------- Atualizacoes ----------------
+
+        private bool pendingUpdateBalloon;
+
+        public void CheckForUpdates(bool manual)
+        {
+            Updater.CheckAsync(Version, (tag, url) => overlay.BeginInvoke((Action)(() =>
+            {
+                if (tag == null)
+                {
+                    if (manual) editor?.Toast(url ?? "Você já está na versão mais recente (v" + Version + ")");
+                    return;
+                }
+                UpdateTag = tag; UpdateUrl = url;
+                editor?.ShowUpdate();
+                pendingUpdateBalloon = true;
+                tray.ShowBalloonTip(5000, "Nova versão do Crosshair Free",
+                    "A versão " + tag + " está disponível. Clique aqui para baixar.", ToolTipIcon.Info);
+            })));
+        }
+
+        public void OpenUpdatePage()
+        {
+            try { System.Diagnostics.Process.Start(UpdateUrl ?? Updater.ReleasesPage); } catch { }
         }
 
         public void LoadPreset(int index)
@@ -293,7 +459,7 @@ namespace CrosshairFree
             Exiting = true;
             S.Save();
             SystemEvents.DisplaySettingsChanged -= OnDisplayChanged;
-            inputTimer.Stop(); topTimer.Stop(); saveTimer.Stop();
+            inputTimer.Stop(); topTimer.Stop(); saveTimer.Stop(); focusTimer.Stop();
             hotkeys.Dispose();
             tray.Visible = false; tray.Dispose();
             if (editor != null && !editor.IsDisposed) editor.Close();

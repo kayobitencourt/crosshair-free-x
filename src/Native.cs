@@ -57,6 +57,20 @@ namespace CrosshairFree
         [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int vKey);
         [DllImport("user32.dll")] public static extern int GetSystemMetrics(int nIndex);
 
+        [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
+
+        [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);
+        [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT r);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(IntPtr hWnd, System.Text.StringBuilder sb, int max);
+
+        public static string ClassOf(IntPtr h)
+        {
+            var sb = new System.Text.StringBuilder(128);
+            GetClassName(h, sb, sb.Capacity);
+            return sb.ToString();
+        }
+
         public static bool IsDown(int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; }
     }
 
@@ -81,6 +95,14 @@ namespace CrosshairFree
             bool ok = Native.RegisterHotKey(Handle, id, mods | Native.MOD_NOREPEAT, (uint)key);
             if (ok) ids.Add(id);
             return ok;
+        }
+
+        public void UnregisterAll()
+        {
+#if !UITEST
+            foreach (var id in ids) Native.UnregisterHotKey(Handle, id);
+#endif
+            ids.Clear();
         }
 
         protected override void WndProc(ref Message m)

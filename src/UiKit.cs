@@ -562,6 +562,150 @@ namespace CrosshairFree
         }
     }
 
+    // ===================================================================== texto explicativo
+
+    internal sealed class NoteText : DarkControl
+    {
+        public NoteText() { SetStyle(ControlStyles.Selectable, false); Height = Theme.P(36); }
+
+        protected override void OnTextChanged(EventArgs e) { Invalidate(); base.OnTextChanged(e); }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = Prep(e);
+            Txt(g, Text, Theme.Small, Theme.Muted, new Rectangle(0, 0, Width, Height), TextFormatFlags.Left | TextFormatFlags.Top | TextFormatFlags.WordBreak);
+        }
+    }
+
+    // ===================================================================== lista
+
+    internal sealed class DarkList : ListBox
+    {
+        public Func<object, string> MainText = o => o == null ? "" : o.ToString();
+        public Func<object, string> SubText = o => "";
+        public string EmptyText = "";
+
+        public DarkList()
+        {
+            DrawMode = DrawMode.OwnerDrawFixed;
+            BorderStyle = BorderStyle.None;
+            BackColor = Theme.Surface2;
+            ForeColor = Theme.Text;
+            Font = Theme.Body;
+            ItemHeight = Theme.P(36);
+            IntegralHeight = false;
+            SetStyle(ControlStyles.OptimizedDoubleBuffer, true);
+        }
+
+        protected override void OnHandleCreated(EventArgs e) { base.OnHandleCreated(e); Theme.DarkScroll(this); }
+
+        protected override void OnDrawItem(DrawItemEventArgs e)
+        {
+            var g = e.Graphics;
+            bool sel = (e.State & DrawItemState.Selected) != 0;
+            using (var b = new SolidBrush(sel ? Theme.Hover : Theme.Surface2)) g.FillRectangle(b, e.Bounds);
+            if (sel) using (var b = new SolidBrush(Theme.Text)) g.FillRectangle(b, e.Bounds.X, e.Bounds.Y + Theme.P(8), Theme.P(3), e.Bounds.Height - Theme.P(16));
+            if (e.Index < 0 || e.Index >= Items.Count) return;
+            var item = Items[e.Index];
+            string sub = SubText(item) ?? "";
+            int pad = Theme.P(14);
+            var r = new Rectangle(e.Bounds.X + pad, e.Bounds.Y, e.Bounds.Width - 2 * pad, e.Bounds.Height);
+            var subSize = TextRenderer.MeasureText(g, sub, Theme.Body);
+            int subW = Math.Min(subSize.Width, r.Width / 2);
+            TextRenderer.DrawText(g, MainText(item), Theme.Strong, new Rectangle(r.X, r.Y, r.Width - subW - Theme.P(10), r.Height), Theme.Text,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+            TextRenderer.DrawText(g, sub, Theme.Body, new Rectangle(r.Right - subW, r.Y, subW, r.Height), Theme.Muted,
+                TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            base.WndProc(ref m);
+            if (m.Msg == 0x000F && Items.Count == 0 && !string.IsNullOrEmpty(EmptyText)) // WM_PAINT
+                using (var g = CreateGraphics())
+                    TextRenderer.DrawText(g, EmptyText, Theme.Body, ClientRectangle, Theme.Muted,
+                        TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.WordBreak);
+        }
+    }
+
+    // ===================================================================== gravador de atalho
+
+    internal sealed class HotkeyBox : DarkControl
+    {
+        private HotkeySpec val = new HotkeySpec();
+        private string flash;
+        private readonly Timer flashTimer = new Timer { Interval = 1800 };
+        public event EventHandler ValueChanged;
+
+        public HotkeyBox()
+        {
+            Height = Theme.P(34);
+            TabStop = true;
+            SetStyle(ControlStyles.Selectable, true);
+            Cursor = Cursors.Hand;
+            flashTimer.Tick += (s, e) => { flashTimer.Stop(); flash = null; Invalidate(); };
+        }
+
+        public HotkeySpec Value
+        {
+            get { return val; }
+            set { val = value ?? new HotkeySpec(); Invalidate(); }
+        }
+
+        protected override void OnClick(EventArgs e) { Focus(); base.OnClick(e); }
+
+        protected override bool IsInputKey(Keys k) { return true; }
+
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            e.Handled = true; e.SuppressKeyPress = true;
+            var k = e.KeyCode;
+            if (k == Keys.ShiftKey || k == Keys.ControlKey || k == Keys.Menu || k == Keys.LWin || k == Keys.RWin) { Invalidate(); return; }
+            if (k == Keys.Escape) { FindForm()?.SelectNextControl(this, true, true, true, true); return; }
+            if ((k == Keys.Back || k == Keys.Delete) && !e.Control && !e.Alt && !e.Shift)
+            {
+                val = new HotkeySpec(); Invalidate(); ValueChanged?.Invoke(this, EventArgs.Empty); return;
+            }
+            int mods = (e.Control ? HotkeySpec.Ctrl : 0) | (e.Alt ? HotkeySpec.Alt : 0) | (e.Shift ? HotkeySpec.Shift : 0);
+            bool fkey = k >= Keys.F1 && k <= Keys.F24;
+            if (mods == 0 && !fkey)
+            {
+                flash = "Use junto com Ctrl, Alt ou Shift";
+                flashTimer.Stop(); flashTimer.Start(); Invalidate(); return;
+            }
+            val = new HotkeySpec { Mods = mods, Key = (int)k };
+            Invalidate();
+            ValueChanged?.Invoke(this, EventArgs.Empty);
+            FindForm()?.SelectNextControl(this, true, true, true, true);
+        }
+
+        protected override void OnKeyUp(KeyEventArgs e) { e.Handled = true; Invalidate(); base.OnKeyUp(e); }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            var g = Prep(e);
+            var r = new RectangleF(0.5f, 0.5f, Width - 1, Height - 1);
+            Theme.FillRound(g, Focused ? Theme.Hover : (hover ? Theme.Hover : Theme.Surface2), r, Theme.P(7));
+            Theme.StrokeRound(g, Focused ? Theme.Text : (hover ? Theme.BorderHi : Theme.Border), r, Theme.P(7), Focused ? Math.Max(1.5f, 1.5f * Theme.K) : 1f);
+            string text; Color c;
+            if (flash != null) { text = flash; c = Theme.Muted; }
+            else if (Focused)
+            {
+                var m = Control.ModifierKeys;
+                var parts = new System.Collections.Generic.List<string>();
+                if ((m & Keys.Control) != 0) parts.Add("Ctrl");
+                if ((m & Keys.Alt) != 0) parts.Add("Alt");
+                if ((m & Keys.Shift) != 0) parts.Add("Shift");
+                text = parts.Count > 0 ? string.Join(" + ", parts) + " + …" : "Pressione as teclas…";
+                c = Theme.Text;
+            }
+            else { text = val.ToString(); c = val.IsEmpty ? Theme.Muted : Theme.Text; }
+            Txt(g, text, Theme.Strong, c, new Rectangle(0, 0, Width, Height), TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+        }
+
+        protected override void Dispose(bool disposing) { if (disposing) flashTimer.Dispose(); base.Dispose(disposing); }
+    }
+
     // ===================================================================== dialogos
 
     internal class DarkDialog : Form

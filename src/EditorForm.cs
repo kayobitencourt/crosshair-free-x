@@ -25,6 +25,7 @@ namespace CrosshairFree
         private DarkButton saveBtn;
         private DarkCombo monitorCombo;
         private Label toast, hint;
+        private DarkButton updateBtn;
         private Timer toastTimer;
         private readonly DarkButton[] bgButtons = new DarkButton[3];
         private static readonly Color[] Canvases =
@@ -63,7 +64,7 @@ namespace CrosshairFree
 
             cx = Theme.P(26); cw = Theme.P(320); y = Theme.P(10);
 
-            Add(new Brand { Text = "Crosshair Free", Subtitle = "Mira sobreposta · uso pessoal" });
+            Add(new Brand { Text = "Crosshair Free", Subtitle = "v" + App.Version + " · uso pessoal" });
 
             Section("Linhas");
             Toggle("Mostrar linhas", () => C.Lines, v => C.Lines = v);
@@ -118,14 +119,44 @@ namespace CrosshairFree
             Slider("Abertura do bloom", 1, 30, " px", () => S.BloomAmount, v => S.BloomAmount = v);
             Toggle("Iniciar com o Windows", () => app.AutoStart, v => app.AutoStart = v);
 
-            Section("Compartilhar");
+            Section("Jogos");
+            Toggle("Mostrar só quando estiver jogando", () => S.OnlyInGame, v => S.OnlyInGame = v);
+            Add(new NoteText { Text = "Conta como jogo: tela cheia ou jogos dos seus perfis.", Height = Theme.P(24) });
+            var profiles = Add(new DarkButton { Text = "Perfis por jogo…" });
+            profiles.Click += (s, e) =>
+            {
+                using (var d = new ProfilesDialog(app)) d.ShowDialog(this);
+                Toast(S.Profiles.Count == 0 ? "Nenhum perfil de jogo" : S.Profiles.Count + " perfil(is) de jogo");
+            };
+
+            Section("Atalhos");
+            var keys = Add(new DarkButton { Text = "Configurar atalhos…" });
+            keys.Click += (s, e) =>
+            {
+                using (var d = new HotkeysDialog(app)) d.ShowDialog(this);
+                UpdateHint();
+                Toast(app.HotkeyProblem ?? "Atalhos atualizados");
+            };
+
+            Section("Compartilhar e backup");
             int half = (cw - Theme.P(10)) / 2;
             var copy = new DarkButton { Text = "Copiar código", Location = new Point(cx, y), Width = half };
             var paste = new DarkButton { Text = "Colar código", Location = new Point(cx + half + Theme.P(10), y), Width = half };
             left.Controls.Add(copy); left.Controls.Add(paste);
-            y += copy.Height + Theme.P(4);
+            y += copy.Height + Theme.P(8);
             copy.Click += (s, e) => CopyCode();
             paste.Click += (s, e) => PasteCode();
+            var export = new DarkButton { Text = "Exportar backup…", Location = new Point(cx, y), Width = half };
+            var import = new DarkButton { Text = "Importar backup…", Location = new Point(cx + half + Theme.P(10), y), Width = half };
+            left.Controls.Add(export); left.Controls.Add(import);
+            y += export.Height + Theme.P(4);
+            export.Click += (s, e) => ExportBackup();
+            import.Click += (s, e) => ImportBackup();
+
+            Section("Atualizações");
+            Toggle("Avisar quando sair versão nova", () => S.CheckUpdates, v => S.CheckUpdates = v);
+            var check = Add(new DarkButton { Text = "Verificar agora" });
+            check.Click += (s, e) => { Toast("Verificando…"); app.CheckForUpdates(true); };
 
             y += Theme.P(22);
             var quit = Add(new DarkButton { Text = "Fechar o Crosshair Free" });
@@ -195,15 +226,20 @@ namespace CrosshairFree
             var title = new Brand { Dock = DockStyle.Fill, ShowIcon = false, Text = "Editor de mira", Subtitle = "Tudo que você muda aparece na tela na hora" };
             visibleToggle = new ToggleRow { Label = "Mira na tela", Dock = DockStyle.Right, Width = Theme.P(150) };
             visibleToggle.CheckedChanged += (s, e) => { if (!loading && visibleToggle.Checked != S.Visible) app.ToggleVisible(); };
-            header.Controls.Add(title); header.Controls.Add(visibleToggle);
-            visibleToggle.SendToBack();
+            updateBtn = new DarkButton { Primary = true, Visible = false, Width = Theme.P(170), Height = Theme.P(34) };
+            updateBtn.Click += (s, e) => app.OpenUpdatePage();
+            var updateHolder = new Panel { Dock = DockStyle.Right, Width = Theme.P(194), BackColor = Theme.Bg };
+            updateHolder.Controls.Add(updateBtn);
+            updateHolder.Resize += (s, e) => updateBtn.Location = new Point(0, (updateHolder.Height - updateBtn.Height) / 2);
+            header.Controls.Add(title);
+            header.Controls.Add(updateHolder); updateHolder.SendToBack();
+            header.Controls.Add(visibleToggle); visibleToggle.SendToBack();
 
             // --- rodape
             var footer = new Panel { Dock = DockStyle.Bottom, Height = Theme.P(30), BackColor = Theme.Bg };
             hint = new Label
             {
                 Dock = DockStyle.Fill, ForeColor = Theme.Faint, Font = Theme.Small, TextAlign = ContentAlignment.MiddleLeft, AutoEllipsis = true,
-                Text = "Atalhos (Ctrl+Shift):  F1 mostrar/ocultar  ·  F2 / F4 trocar mira  ·  F3 abrir editor"
             };
             toast = new Label { Dock = DockStyle.Fill, ForeColor = Theme.Text, Font = Theme.Strong, TextAlign = ContentAlignment.MiddleLeft, Visible = false, AutoEllipsis = true };
             footer.Controls.Add(hint); footer.Controls.Add(toast);
@@ -275,6 +311,8 @@ namespace CrosshairFree
 
             preview.Zoom = Renderer.Clamp(S.PreviewZoom, 1, 16);
             UpdateBgButtons();
+            UpdateHint();
+            if (app.UpdateTag != null) ShowUpdate();
         }
 
         private static Panel Spacer(int w) { return new Panel { Width = w, Dock = DockStyle.Right, BackColor = Theme.Bg }; }
@@ -452,6 +490,50 @@ namespace CrosshairFree
             Toast("Mira importada. Use \"Salvar como nova\" para guardar");
         }
 
+        public void UpdateHint()
+        {
+            hint.Text = S.HotkeyToggle + "  mostrar/ocultar   ·   " + S.HotkeyNext + "  próxima   ·   " + S.HotkeyPrev + "  anterior   ·   " +
+                        S.HotkeyEditor + "  editor";
+        }
+
+        public void ShowUpdate()
+        {
+            updateBtn.Text = "Baixar " + app.UpdateTag;
+            updateBtn.Visible = true;
+        }
+
+        private void ExportBackup()
+        {
+            using (var d = new SaveFileDialog
+            {
+                Title = "Exportar backup das miras",
+                Filter = "Backup do Crosshair Free (*.json)|*.json",
+                FileName = "crosshair-free-backup-" + DateTime.Now.ToString("yyyy-MM-dd") + ".json"
+            })
+            {
+                if (d.ShowDialog(this) != DialogResult.OK) return;
+                try { Backup.Export(S, d.FileName); Toast(S.Presets.Count + " miras exportadas"); }
+                catch (Exception ex) { Toast("Erro ao exportar: " + ex.Message); }
+            }
+        }
+
+        private void ImportBackup()
+        {
+            using (var d = new OpenFileDialog { Title = "Importar backup das miras", Filter = "Backup do Crosshair Free (*.json)|*.json" })
+            {
+                if (d.ShowDialog(this) != DialogResult.OK) return;
+                try
+                {
+                    int profs;
+                    int n = Backup.Import(S, d.FileName, out profs);
+                    app.ScheduleSave();
+                    RebuildGallery();
+                    Toast(n + " miras e " + profs + " perfis importados");
+                }
+                catch (Exception ex) { Toast("Arquivo inválido: " + ex.Message); }
+            }
+        }
+
         public void Toast(string msg)
         {
             toast.Text = "●  " + msg;
@@ -476,6 +558,8 @@ namespace CrosshairFree
 #if UITEST
             if (Environment.GetEnvironmentVariable("UISCROLL") == "1") Shown += (s2, e2) => left.AutoScrollPosition = new Point(0, 5000);
             if (Environment.GetEnvironmentVariable("UITOAST") == "1") Toast("Código copiado");
+            if (Environment.GetEnvironmentVariable("UIDIALOG") == "profiles") Shown += (s4, e4) => BeginInvoke((Action)(() => { using (var d = new ProfilesDialog(app)) d.ShowDialog(this); }));
+            if (Environment.GetEnvironmentVariable("UIDIALOG") == "hotkeys") Shown += (s5, e5) => BeginInvoke((Action)(() => { using (var d = new HotkeysDialog(app)) d.ShowDialog(this); }));
             if (Environment.GetEnvironmentVariable("UICOLOR") == "1") Shown += (s3, e3) => BeginInvoke((Action)(() => { using (var d = new ColorPickerDialog(Color.Red)) d.ShowDialog(this); }));
 #endif
         }
